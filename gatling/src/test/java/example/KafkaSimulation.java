@@ -35,6 +35,11 @@ public class KafkaSimulation extends Simulation {
             .exec(kafka("Kafka send").topic("nt.persons").send("#{msg_id}", "#{json}"));
 
     {
-        setUp(scn.injectOpen(atOnceUsers(10))).protocols(kafkaProtocol);
+        setUp(scn.injectOpen(
+                constantUsersPerSec(5).during(300),
+                constantUsersPerSec(7).during(300),
+                constantUsersPerSec(12).during(300),
+                constantUsersPerSec(23).during(300)
+        )).protocols(kafkaProtocol);
     }
 }
