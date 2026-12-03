@@ -12,9 +12,10 @@ import org.galaxio.gatling.kafka.javaapi.protocol.KafkaProtocolBuilder;
 
 public class KafkaSimulation extends Simulation {
 
-    // параметры: -Dkafka.bootstrap=... -DstepSec=...
+    // параметры: -Dkafka.bootstrap=... -DstepSec=... -Dp95=...
     private static final String BOOTSTRAP = System.getProperty("kafka.bootstrap", "localhost:9092");
     private static final int STEP_SEC = Integer.getInteger("stepSec", 300);
+    private static final int P95_MS = Integer.getInteger("p95", 100);
 
     private static final Iterator<Map<String, Object>> persons =
             Stream.generate(PersonData::next).iterator();
@@ -45,7 +46,7 @@ public class KafkaSimulation extends Simulation {
                 .protocols(kafkaProtocol)
                 .assertions(
                         global().failedRequests().count().is(0L),
-                        global().responseTime().percentile(95.0).lt(100),
+                        global().responseTime().percentile(95.0).lt(P95_MS),
                         global().responseTime().percentile(99.0).lt(500),
                         global().requestsPerSec().gte(11.5));
     }

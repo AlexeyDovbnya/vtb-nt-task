@@ -49,10 +49,12 @@ services:
       
   jenkins:
     image: jenkins/jenkins:lts-jdk21
+    restart: unless-stopped
     ports: ["8088:8080"]
+    environment:
+      JAVA_OPTS: "-Dhudson.model.DirectoryBrowserSupport.CSP="
     volumes:
       - jenkins_home:/var/jenkins_home
 volumes:
   pgdata:
   jenkins_home:
-
