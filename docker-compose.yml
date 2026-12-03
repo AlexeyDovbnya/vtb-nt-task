@@ -46,6 +46,13 @@ services:
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
+      
+  jenkins:
+    image: jenkins/jenkins:lts-jdk21
+    ports: ["8088:8080"]
+    volumes:
+      - jenkins_home:/var/jenkins_home
 volumes:
   pgdata:
+  jenkins_home:
 

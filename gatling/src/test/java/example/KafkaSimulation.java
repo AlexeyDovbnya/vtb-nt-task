@@ -12,34 +12,41 @@ import org.galaxio.gatling.kafka.javaapi.protocol.KafkaProtocolBuilder;
 
 public class KafkaSimulation extends Simulation {
 
-    // Бесконечный feeder: каждый пользователь берёт из него новую запись (msg_id, inn, full_name)
+    // параметры: -Dkafka.bootstrap=... -DstepSec=...
+    private static final String BOOTSTRAP = System.getProperty("kafka.bootstrap", "localhost:9092");
+    private static final int STEP_SEC = Integer.getInteger("stepSec", 300);
+
     private static final Iterator<Map<String, Object>> persons =
             Stream.generate(PersonData::next).iterator();
 
-    // Протокол: настройки продюсера Kafka (аналог создания продюсера в setUp в JMeter)
-    private static final KafkaProtocolBuilder kafkaProtocol = kafka()
-            .properties(Map.of(
-                    ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092",
-                    ProducerConfig.ACKS_CONFIG, "all",
-                    ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, "org.apache.kafka.common.serialization.StringSerializer",
-                    ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, "org.apache.kafka.common.serialization.StringSerializer"));
+    private static final KafkaProtocolBuilder kafkaProtocol = kafka().properties(Map.of(
+            ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, BOOTSTRAP,
+            ProducerConfig.ACKS_CONFIG, "all",
+            ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, "org.apache.kafka.common.serialization.StringSerializer",
+            ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, "org.apache.kafka.common.serialization.StringSerializer"));
 
-    // Сценарий одного виртуального пользователя: взять данные, собрать JSON, отправить в Kafka
     private static final ScenarioBuilder scn = scenario("Kafka load")
             .feed(persons)
             .exec(session -> {
                 String json = String.format("{\"msg_id\":\"%s\",\"full_name\":\"%s\",\"inn\":\"%s\"}",
-                        session.getString("msg_id"), session.getString("full_name"), session.getString("inn"));
+                        session.getString("msg_id"),
+                        session.getString("full_name"),
+                        session.getString("inn"));
                 return session.set("json", json);
             })
             .exec(kafka("Kafka send").topic("nt.persons").send("#{msg_id}", "#{json}"));
 
     {
         setUp(scn.injectOpen(
-                constantUsersPerSec(5).during(300),
-                constantUsersPerSec(7).during(300),
-                constantUsersPerSec(12).during(300),
-                constantUsersPerSec(23).during(300)
-        )).protocols(kafkaProtocol);
+                constantUsersPerSec(5).during(STEP_SEC),
+                constantUsersPerSec(7).during(STEP_SEC),
+                constantUsersPerSec(12).during(STEP_SEC),
+                constantUsersPerSec(23).during(STEP_SEC)))
+                .protocols(kafkaProtocol)
+                .assertions(
+                        global().failedRequests().count().is(0L),
+                        global().responseTime().percentile(95.0).lt(100),
+                        global().responseTime().percentile(99.0).lt(500),
+                        global().requestsPerSec().gte(11.5));
     }
 }
