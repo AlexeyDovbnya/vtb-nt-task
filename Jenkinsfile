@@ -19,7 +19,20 @@ pipeline {
 
     post {
         always {
-            gatlingArchive()
+            // свежий отчёт копируем в папку с постоянным именем
+            sh '''
+                rm -rf gatling-report
+                LAST=$(ls -td gatling/target/gatling/*/ 2>/dev/null | head -1)
+                if [ -n "$LAST" ]; then cp -r "$LAST" gatling-report; fi
+            '''
+            publishHTML(target: [
+                reportDir: 'gatling-report',
+                reportFiles: 'index.html',
+                reportName: 'Gatling report',
+                keepAll: true,
+                alwaysLinkToLastBuild: true,
+                allowMissing: true
+            ])
         }
     }
 }
