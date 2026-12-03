@@ -14,7 +14,7 @@ JMeter (Groovy + kafka-clients) ──► Kafka: nt.persons, 12 партиций
 
 | Путь | Что это | Задание |
 |---|---|---|
-| `docker-compose.yml` | Zookeeper, Kafka, PostgreSQL, Prometheus, Grafana | 1.1, 3, 4 |
+| `docker-compose.yml` | Zookeeper, Kafka, PostgreSQL, Prometheus, Grafana, Jenkins | 1.1, 3, 4 |
 | `db/init.sql` | Таблица `persons`, создаётся при первом запуске Postgres | 1.1 |
 | `jmeter/kafka_load.jmx` | Сценарий нагрузки | 1.2, 4 |
 | `jmeter/data/` | Справочники фамилий, имён и отчеств (мужская и женская формы) | 1.2 |
@@ -22,6 +22,8 @@ JMeter (Groovy + kafka-clients) ──► Kafka: nt.persons, 12 партиций
 | `monitoring/prometheus/prometheus.yml` | Что и откуда собирает Prometheus | 3, 4 |
 | `monitoring/grafana/` | Источник данных и два дашборда, подключаются автоматически | 3, 4 |
 | `scripts/run-stub.bat` | Запуск JAR с ограничением кучи и дампом памяти при OOM | 6 |
+| `gatling/` | Тот же сценарий на Gatling 3.16 (Java DSL) | доп. |
+| `Jenkinsfile` | Пайплайн Jenkins: прогон Gatling и публикация отчёта | доп. |
 | `docs/THEORY.md` | Ответы на теоретические вопросы | 2 |
 | `docs/img/` | Скриншоты результатов | — |
 
@@ -233,3 +235,99 @@ Terminating due to java.lang.OutOfMemoryError: Java heap space
 ![OOM и дамп](docs/img/oom-heap-dump.png)
 
 Дамп можно снять и без OOM: `GET /actuator/heapdump` или `jcmd <pid> GC.heap_dump <файл>`.
+
+---
+
+## Дополнительно: тот же тест на Gatling и запуск из Jenkins
+
+После сдачи задания сценарий перенесён на Gatling, а прогон автоматизирован в Jenkins. Стенд, топик, заглушка и способ проверки результатов прежние.
+
+### Gatling
+
+`gatling/`: Gatling 3.16.1, Java DSL, Maven (`gatling-maven-plugin`). Отправка в Kafka идёт через плагин Galaxio `gatling-kafka-plugin` 2.1.4.
+
+| Файл | Что делает |
+|---|---|
+| `PersonData.java` | генератор сообщения: `msg_id`, ФИО с учётом рода, ИНН ФЛ с контрольными цифрами. Справочники те же, что у JMeter (`src/test/resources/data/`) |
+| `KafkaSimulation.java` | сценарий: бесконечный feeder из `PersonData`, сборка JSON, `send(msg_id, json)` в `nt.persons`; профиль нагрузки и критерии успешности |
+| `BasicSimulation.java` | проверочная симуляция: `GET /actuator/health` заглушки |
+
+Профиль задан как открытая модель нагрузки:
+```java
+scn.injectOpen(
+    constantUsersPerSec(5).during(STEP_SEC),
+    constantUsersPerSec(7).during(STEP_SEC),
+    constantUsersPerSec(12).during(STEP_SEC),
+    constantUsersPerSec(23).during(STEP_SEC))
+```
+Каждый виртуальный пользователь отправляет одно сообщение, поэтому число пользователей в секунду равно числу сообщений в секунду.
+
+Продюсер работает с `acks=all`, ключ сообщения — `msg_id`. Время запроса считается до подтверждения брокером, как у JMeter (`send().get()`).
+
+**Параметры** (системные свойства, у всех есть значения по умолчанию):
+
+| Свойство | По умолчанию | |
+|---|---|---|
+| `kafka.bootstrap` | `localhost:9092` | адрес Kafka; из контейнера Jenkins — `kafka:29092` |
+| `stepSec` | `300` | длительность одной ступени, сек |
+| `p95` | `100` | порог p95 времени отправки, мс |
+
+**Критерии успешности (assertions):** ошибок нет; p95 < `p95` мс; p99 < 500 мс; средняя интенсивность ≥ 11,5 оп/с (по плану 11,75). Если хотя бы один критерий не выполнен, Maven завершается с `BUILD FAILURE`.
+
+Запуск с хоста (в PowerShell аргументы с точками берутся в кавычки):
+```
+cd gatling
+.\mvnw.cmd gatling:test "-Dgatling.simulationClass=example.KafkaSimulation" "-DstepSec=30"
+```
+HTML-отчёт: `gatling/target/gatling/kafkasimulation-<время>/index.html`.
+
+### Jenkins
+
+Jenkins поднимается тем же `docker-compose.yml` (`jenkins/jenkins:lts-jdk21`, http://localhost:8088). Он находится в одной сети Docker с Kafka, поэтому подключается к ней по внутреннему адресу `kafka:29092`.
+
+Задание `gatling-kafka`: Pipeline script from SCM → этот репозиторий, ветка `main`, файл `Jenkinsfile`. Из плагинов сверх стандартного набора нужен **HTML Publisher**.
+
+Что делает `Jenkinsfile`:
+- принимает параметры сборки `STEP_SEC` (по умолчанию 30, короткий прогон), `KAFKA_BOOTSTRAP` и `P95_MS` и передаёт их в симуляцию через `-D`;
+- в стадии `Gatling` выполняет `./mvnw -B gatling:test ...` в папке `gatling`;
+- в `post { always }` копирует самую свежую папку отчёта в `gatling-report` и публикует её через `publishHTML`. Отчёт есть у каждой сборки, в том числе у упавшей.
+
+Как нарушение SLA роняет сборку: assertion получает `false` → Maven завершается с `BUILD FAILURE` и кодом 1 → шаг `sh` падает → сборка получает статус FAILURE. Проверено запуском с `P95_MS=1`.
+
+Особенности:
+- официальный Jenkins-плагин Gatling (1.3.0) не распознаёт отчёты Gatling 3.11+: он ищет файл `js/global_stats.json`, которого в новых отчётах нет. Поэтому отчёт публикуется через HTML Publisher;
+- отчёт Gatling строит графики на JavaScript, а CSP Jenkins по умолчанию запрещает скрипты в опубликованных HTML-страницах. На локальном стенде CSP для отчётов отключена: `JAVA_OPTS: -Dhudson.model.DirectoryBrowserSupport.CSP=` в `docker-compose.yml`. На общем Jenkins так не делают: там задают ослабленную политику или выносят отчёты на отдельный сервер;
+- триггер по webhook от GitHub не используется: GitHub не может достучаться до `localhost`. Прогон запускается вручную через «Собрать с параметрами».
+
+### Результаты полного прогона (3 декабря, из Jenkins)
+
+`STEP_SEC=300`, 20 минут, заглушка в 12 потоков. Перед прогоном топик пересоздан, а таблица очищена.
+
+| Где | Сколько |
+|---|---|
+| Gatling: отправлено / OK / KO | **14 100** / 14 100 / 0 |
+| Kafka: сумма по 12 партициям | **14 100** (от 1113 до 1249 на партицию) |
+| БД: `count(*)` | **14 100** |
+| Лаг после окончания | 0 |
+
+План (5 + 7 + 12 + 23) × 300 = 14 100 выполнен ровно. **Gatling = Kafka = БД: потерь нет.** Время отправки: p50 = 1 мс, p95 = 1 мс, p99 = 2 мс, max = 108 мс. Все критерии успешности выполнены.
+
+![Отчёт Gatling](docs/img/gatling-report.png)
+![Строк в БД](docs/img/gatling-db-count.png)
+![Лаг после прогона](docs/img/gatling-kafka-lag.png)
+
+### JMeter и Gatling
+
+| | JMeter | Gatling |
+|---|---|---|
+| Сценарий | `.jmx` (XML) и Groovy в JSR223 | код на Java, хранится и проходит ревью как обычный код |
+| Работа с Kafka | `kafka-clients` вручную: продюсер создаётся в setUp, закрывается в tearDown | плагин: протокол `kafka()`, жизненным циклом продюсера управляет плагин |
+| Модель нагрузки | закрытая: TST и Concurrency TG подбирают число потоков по обратной связи | открытая: `constantUsersPerSec`, пользователи стартуют по расписанию |
+| Отправлено за 20 минут (план 14 100) | 12 769, около 91% | 14 100, 100% |
+| Интенсивность по ступеням | ~3,4 / 6,5 / 11,5 / 22 | 5 / 7 / 12 / 23 |
+| Критерии успешности | в сценарии не заданы, оценка по отчёту | assertions в коде; нарушение = упавшая сборка |
+| Отчёт | HTML-дашборд (`-e -o`) | HTML-отчёт после каждого прогона |
+| Метрики во время теста | Prometheus Listener → Grafana | в этом проекте не настроены (Gatling умеет отправлять их в Graphite/InfluxDB) |
+| Запуск в CI | через CLI | `mvn gatling:test`, параметры через `-D` |
+
+Недобор у JMeter, вероятнее всего, связан с закрытой моделью: Throughput Shaping Timer ограничивает интенсивность, потоки добираются по обратной связи с запаздыванием, а на паузы влияет точность таймера. В открытой модели Gatling интенсивность задаётся расписанием, а не числом потоков, поэтому план выполняется точно.
